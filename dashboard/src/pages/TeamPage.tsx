@@ -22,6 +22,7 @@ import { useProject } from "./ProjectLayout";
 import { useToast } from "../components/Toasts";
 import { useConfirm } from "../components/ConfirmDialog";
 import { timeAgo } from "../lib/format";
+import ConnectClient from "../components/ConnectClient";
 
 export default function TeamPage() {
   const { projectId, role } = useProject();
@@ -190,11 +191,13 @@ function InvitesSection({
         : `${window.location.origin}/join/${encodeURIComponent(inv.code)}`;
       void navigator.clipboard.writeText(url).catch(() => undefined);
       setLastUrl(url);
+      setLastCode(inv.code);
     },
     onError: (err) => toast(err instanceof Error ? err.message : "Invite creation failed", "error"),
   });
 
   const [lastUrl, setLastUrl] = useState<string | null>(null);
+  const [lastCode, setLastCode] = useState<string | null>(null);
   const revoke = useMutation({
     mutationFn: (inviteId: string) => revokeInvite(projectId, inviteId),
     onSuccess: () => {
@@ -249,6 +252,8 @@ function InvitesSection({
           </div>
         </div>
       )}
+
+      {lastCode && <ConnectClient code={lastCode} who="send this to your teammate" />}
 
       {invitesQ.isError && <p className="muted">Invite history is available to admins and owners.</p>}
       {active.length > 0 && (

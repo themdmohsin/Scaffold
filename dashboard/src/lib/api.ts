@@ -697,3 +697,108 @@ export function revokeEnvAccess(projectId: string, grantId: string, requestingUs
 export const fetchEnvTemplate = (projectId: string) =>
   api<EnvTemplate>(`/projects/${projectId}/environment/template`);
 
+
+// --- Prompt 5 (onboarding + secure environment transfer) additive calls -----
+// Still STATUS/metadata only: nothing here can carry a secret value.
+
+export type GrantSubjectType = "user" | "role" | "group" | "all";
+
+export interface EnvGrantInfoV2 extends EnvGrantInfo {
+  subject_type?: GrantSubjectType;
+  subject_id?: string | null;
+  subject_label?: string | null;
+  expires_at?: string | null;
+  revoked_at?: string | null;
+  active?: boolean;
+}
+
+export interface EnvGroup {
+  id: string;
+  name: string;
+  description: string | null;
+  members: { user_id: string; user_name: string | null; added_at: string }[];
+}
+
+export interface EnvAccessRequest {
+  id: string;
+  environment_variable_id: string;
+  key: string | null;
+  user_id: string;
+  user_name: string | null;
+  status: "pending" | "approved" | "denied" | "revoked";
+  note: string | null;
+  requested_at: string;
+  decided_by_name: string | null;
+  decided_at: string | null;
+}
+
+export interface EnvAuditEvent {
+  id?: string;
+  type: string;
+  created_at: string;
+  payload: Record<string, unknown>;
+}
+
+export function grantEnvSubject(
+  projectId: string,
+  variableId: string,
+  body: { subject_type: Exclude<GrantSubjectType, "user">; subject_id?: string | null; expires_at?: string | null },
+) {
+  return api<EnvGrantInfoV2>(`/projects/${projectId}/environment/access/subject/${variableId}`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export const fetchEnvGroups = (projectId: string, opts?: ApiOptions) =>
+  api<EnvGroup[]>(`/projects/${projectId}/environment/groups`, undefined, opts);
+
+export function createEnvGroup(projectId: string, body: { name: string; description?: string | null }) {
+  return api<EnvGroup>(`/projects/${projectId}/environment/groups`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function addEnvGroupMember(projectId: string, groupId: string, userId: string) {
+  return api<unknown>(`/projects/${projectId}/environment/groups/${groupId}/members`, {
+    method: "POST",
+    body: JSON.stringify({ user_id: userId }),
+  });
+}
+
+export const fetchEnvRequests = (projectId: string, status?: string, opts?: ApiOptions) =>
+  api<{ requests: EnvAccessRequest[] }>(
+    `/projects/${projectId}/environment/requests${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+    undefined,
+    opts,
+  ).then((r) => r.requests);
+
+export function decideEnvRequest(
+  projectId: string,
+  requestId: string,
+  decision: "approved" | "denied",
+  expiresAt?: string | null,
+) {
+  return api<{ status: string }>(`/projects/${projectId}/environment/requests/${requestId}/decision`, {
+    method: "POST",
+    body: JSON.stringify({ decision, expires_at: expiresAt ?? null }),
+  });
+}
+
+export const fetchEnvAudit = (projectId: string, limit = 50, opts?: ApiOptions) =>
+  api<{ events: EnvAuditEvent[] }>(`/projects/${projectId}/environment/audit?limit=${limit}`, undefined, opts).then(
+    (r) => r.events,
+  );
+
+export function rotateEnvKey(projectId: string, name?: string) {
+  return api<{ keyring_name: string; rows_reencrypted: number }>(`/projects/${projectId}/environment/rotate-key`, {
+    method: "POST",
+    body: JSON.stringify(name ? { name } : {}),
+  });
+}
+
+/** Device-code approval leg of `scaffold join`: mints a PAT for the CLI waiting on this machine. */
+export function cliExchange(deviceCode: string) {
+  return api<{ token: string; project_id: string | null; account_email: string | null }>("/auth/cli/exchange", {
+    method: "POST",
+    body: JSON.stringify({ code: deviceCode }),
+  });
+}

@@ -10,7 +10,7 @@
  * panel disabled its picker logic in that case and the buttons never worked).
  */
 
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   acceptRecommendation,
@@ -27,6 +27,7 @@ import { useProject } from "./ProjectLayout";
 import { timeAgo, describeEvent } from "../lib/format";
 import OverviewStrip from "../components/Overview";
 import { useToast } from "../components/Toasts";
+import ConnectClient from "../components/ConnectClient";
 
 export default function OverviewPage() {
   const { projectId } = useProject();
@@ -45,8 +46,12 @@ export default function OverviewPage() {
   });
   const tasks = useQuery({ queryKey: ["project", projectId, "tasks"], queryFn: ({ signal }) => fetchTasks(projectId, { signal }) });
 
+  // Set by JoinPage right after a teammate redeems an invite (Prompt 5).
+  const connectCode = (useLocation().state as { connectCode?: string } | null)?.connectCode;
+
   return (
     <div className="stack">
+      {connectCode && (<section className="panel"><ConnectClient code={connectCode} /></section>)}
       {context.isError && (
         <div className="panel error-panel" role="alert">
           <p>Could not load the project summary: {context.error instanceof Error ? context.error.message : "unknown error"}</p>

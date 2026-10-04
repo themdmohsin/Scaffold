@@ -15,8 +15,10 @@ import {
   patchEnvVariable,
   removeEnvVariable,
   revokeEnvAccess,
+  type EnvGrantInfoV2,
   type EnvVariableInfo,
 } from "../lib/api";
+import { AccessRequestsPanel, AuditPanel, GrantForm, GroupsPanel, RotationPanel } from "../components/EnvAccessAdmin";
 import { useProject } from "./ProjectLayout";
 import { useToast } from "../components/Toasts";
 import { useConfirm } from "../components/ConfirmDialog";
@@ -172,6 +174,10 @@ export default function EnvironmentPage() {
           </section>
 
           {isOwner && <DefineVariable projectId={projectId} onDone={invalidate} />}
+          {(role === "owner" || role === "admin") && <AccessRequestsPanel projectId={projectId} />}
+          {(role === "owner" || role === "admin") && <GroupsPanel projectId={projectId} />}
+          {isOwner && <RotationPanel projectId={projectId} />}
+          <AuditPanel projectId={projectId} />
         </>
       )}
     </div>
@@ -213,9 +219,9 @@ function GrantsCell({
       </button>
       {open && (
         <ul className="dep-list">
-          {(grantsQ.data ?? []).map((g) => (
+          {((grantsQ.data ?? []) as EnvGrantInfoV2[]).filter((g) => g.active !== false).map((g) => (
             <li key={g.id}>
-              {g.user_name ?? g.user_id}
+              {describeGrant(g)}
               {canGrant && (
                 <button type="button" className="dep-remove" onClick={() => revoke.mutate(g.id)}>
                   revoke
@@ -223,14 +229,21 @@ function GrantsCell({
               )}
             </li>
           ))}
-          {(grantsQ.data ?? []).length === 0 && <li className="muted">No grants — nobody can retrieve this value.</li>}
+          {((grantsQ.data ?? []) as EnvGrantInfoV2[]).filter((g) => g.active !== false).length === 0 && <li className="muted">No grants — nobody can retrieve this value.</li>}
         </ul>
       )}
+      {open && canGrant && <GrantForm projectId={projectId} variable={variable} onChanged={() => { onChanged(); void grantsQ.refetch(); }} />}
     </div>
   );
 }
 
-function DefineVariable({ projectId, onDone }: { projectId: string; onDone: () => void }) {
+function describeGrant(g: EnvGrantInfoV2): string {
+  const who =
+    g.subject_type === "all" ? "all members" : g.subject_type === "role" ? `role: ${g.subject_label ?? g.subject_id}` : g.subject_type === "group" ? `group: ${g.subject_label ?? g.subject_id}` : (g.user_name ?? g.user_id ?? "user");
+  return g.expires_at ? `${who} (expires ${new Date(g.expires_at).toLocaleString()})` : who;
+}
+
+export function DefineVariable({ projectId, onDone }: { projectId: string; onDone: () => void }) {
   const { toast } = useToast();
   const [key, setKey] = useState("");
   const [desc, setDesc] = useState("");

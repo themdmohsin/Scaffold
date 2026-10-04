@@ -169,6 +169,9 @@ function CreatedPanel({ project, relay, onNext }: { project: ProjectSummary; rel
         <Link className="button ghost" to="/projects">
           Back to projects
         </Link>
+        <Link className="button ghost" to={`/projects/${project.id}/setup`}>
+          Guided setup (variables, grants, invites)
+        </Link>
         <button type="button" className="button primary" onClick={onNext}>
           Open project →
         </button>

@@ -20,11 +20,16 @@ import DecisionsPage from "./pages/DecisionsPage";
 import ContractsPage from "./pages/ContractsPage";
 import ActivityPage from "./pages/ActivityPage";
 import SettingsPage from "./pages/SettingsPage";
+import CliAuthPage, { CLI_AUTH_KEY } from "./pages/CliAuthPage";
+import SetupWizardPage from "./pages/SetupWizardPage";
 
 /** Signed-in-only gate. Remembers where the user was heading. */
 function RequireAuth() {
   const { session } = useAuth();
   const location = useLocation();
+  // `scaffold join` opens /cli-auth#...: keep the fragment across the sign-in hop (it is
+  // never sent to a server) so approval resumes after the user signs in.
+  if (location.pathname === "/cli-auth" && location.hash) sessionStorage.setItem(CLI_AUTH_KEY, location.hash.slice(1));
   if (session === undefined) {
     return (
       <div className="app-center" role="status">
@@ -34,6 +39,9 @@ function RequireAuth() {
   }
   if (session === null) {
     return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />;
+  }
+  if (location.pathname !== "/cli-auth" && sessionStorage.getItem(CLI_AUTH_KEY)) {
+    return <Navigate to="/cli-auth" replace />;
   }
   return <Outlet />;
 }
@@ -50,9 +58,11 @@ export default function App() {
         <Route path="/projects/new" element={<CreateProjectPage />} />
         <Route path="/join/:code" element={<JoinPage />} />
         <Route path="/join" element={<JoinPage />} />
+        <Route path="/cli-auth" element={<CliAuthPage />} />
         <Route path="/projects/:projectId" element={<ProjectLayout />}>
           <Route index element={<Navigate to="overview" replace />} />
           <Route path="overview" element={<OverviewPage />} />
+          <Route path="setup" element={<SetupWizardPage />} />
           <Route path="tasks" element={<TasksPage />} />
           <Route path="team" element={<TeamPage />} />
           <Route path="environment" element={<EnvironmentPage />} />

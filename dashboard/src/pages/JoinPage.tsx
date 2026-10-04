@@ -10,6 +10,17 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { joinProject } from "../lib/api";
 import { useToast } from "../components/Toasts";
 
+/** Accept a bare code or the full link (`/join/<code>?engine=...`). */
+function parseInviteCode(input: string): string {
+  const raw = input.trim();
+  try {
+    const u = new URL(raw);
+    return u.searchParams.get("code") ?? u.pathname.split("/").filter(Boolean).pop() ?? raw;
+  } catch {
+    return raw;
+  }
+}
+
 export default function JoinPage() {
   const { code: codeParam } = useParams();
   const [code, setCode] = useState(codeParam ?? "");
@@ -26,13 +37,13 @@ export default function JoinPage() {
   }, [codeParam]);
 
   const join = useMutation({
-    mutationFn: (c: string) => joinProject({ code: c.trim() }),
-    onSuccess: (res) => {
+    mutationFn: (c: string) => joinProject({ code: parseInviteCode(c) }),
+    onSuccess: (res, c) => {
       void qc.invalidateQueries({ queryKey: ["projects"] });
       void qc.invalidateQueries({ queryKey: ["me"] });
       toast(res.existing ? "You are already a member — welcome back." : "Joined! Welcome aboard.", "success");
       // THE FIX: honor the response's project_id — go straight into the project.
-      navigate(`/projects/${res.project_id}/overview`, { replace: true });
+      navigate(`/projects/${res.project_id}/overview`, { replace: true, state: { connectCode: parseInviteCode(c) } });
     },
     onError: (err) => toast(err instanceof Error ? err.message : String(err), "error"),
   });
