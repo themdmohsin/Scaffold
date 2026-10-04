@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -152,13 +152,17 @@ def grant_precedence(subject_type: str) -> int:
     return _PRECEDENCE.get(subject_type, 99)
 
 
+def _utc(d: datetime) -> datetime:
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
 def grant_is_active(row: dict, now: datetime) -> bool:
     """A grant counts only while un-revoked and un-expired. Pure (the clock is
     a parameter) so the expiry matrix is unit-testable without Postgres."""
     if row.get("revoked_at") is not None:
         return False
     expires = row.get("expires_at")
-    if expires is not None and expires <= now:
+    if expires is not None and _utc(expires) <= _utc(now):
         return False
     return True
 
@@ -444,7 +448,7 @@ def update_variable(
                 status_code=503,
                 detail="secret store unavailable: pgcrypto keyring missing — secret values cannot be stored",
             ) from None
-        var.updated_at = datetime.now()
+        var.updated_at = datetime.now(timezone.utc)
         _event(
             db,
             project.id,
@@ -452,7 +456,7 @@ def update_variable(
             {"key": var.key, "via": "patch"},
         )
     elif changed:
-        var.updated_at = datetime.now()
+        var.updated_at = datetime.now(timezone.utc)
         _event(db, project.id, "env_variable_updated", {"key": var.key, **changed})
     db.commit()
     return variable_out(db, var)
@@ -601,7 +605,7 @@ def revoke_access(
     retrievals fail immediately; the durable record supports 'who HAD
     access'. Re-granting the same subject un-revokes (see grant_* above)."""
     require_owner_if_set(project, requesting_user_id)
-    grant.revoked_at = datetime.now()
+    grant.revoked_at = datetime.now(timezone.utc)
     _event(
         db,
         project.id,
@@ -668,7 +672,7 @@ def grants_for_variable(db: Session, var: EnvironmentVariable) -> list[dict]:
                 "expires_at": r.expires_at.isoformat() if r.expires_at else None,
                 "revoked_at": r.revoked_at.isoformat() if r.revoked_at else None,
                 "active": grant_is_active(
-                    {"revoked_at": r.revoked_at, "expires_at": r.expires_at}, datetime.now()
+                    {"revoked_at": r.revoked_at, "expires_at": r.expires_at}, datetime.now(timezone.utc)
                 ),
             }
         )
@@ -718,7 +722,7 @@ def matching_grants(
         )
     ).all()
     group_ids = {
-        str(g.group_id)
+        str(g)
         for g in db.scalars(
             select(EnvironmentGroupMember.group_id).where(
                 EnvironmentGroupMember.user_id == user_id
@@ -763,7 +767,7 @@ def resolve_grant(
     > role > all (docs/ONBOARDING.md §'Authorization precedence'). A denial
     reason distinguishes expired vs revoked vs never-granted — never a value."""
     rows = matching_grants(db, var, user_id, role)
-    now = datetime.now()
+    now = datetime.now(timezone.utc)
     winner = best_grant(rows, now)
     if winner is not None:
         return winner, None
@@ -1170,7 +1174,7 @@ def decide_request(
     var = db.get(EnvironmentVariable, row.environment_variable_id)
     row.status = decision
     row.decided_by = decider_user_id
-    row.decided_at = datetime.now()
+    row.decided_at = datetime.now(timezone.utc)
     if decision == "approved" and var is not None:
         grant_access(db, project, var, row.user_id, decider_user_id, expires_at=grant_expires_at)
     _event(

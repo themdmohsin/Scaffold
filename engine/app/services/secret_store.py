@@ -327,10 +327,10 @@ class PgcryptoSecretStore:
                 pgp_sym_decrypt(s.encrypted, oldk.key_id, 'cipher-algo=aes256'),
                 newk.key_id,
                 'cipher-algo=aes256'),
-            key_id     = :new_key_id,
+            key_id     = newk.id,
             updated_at = now()
-        FROM scaffold_secrets.keyring oldk
-        WHERE oldk.id = s.key_id
+        FROM scaffold_secrets.keyring oldk, scaffold_secrets.keyring newk
+        WHERE oldk.id = s.key_id AND newk.id = :new_key_id
           AND s.environment_variable_id IN (
               SELECT v.id FROM public.environment_variables v WHERE v.project_id = :pid)
         """

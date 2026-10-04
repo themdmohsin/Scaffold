@@ -96,6 +96,7 @@ class Principal:
     is_agent: bool = False  # True when the PAT resolves to an agent identity
     roster_user_id: uuid.UUID | None = None  # resolved per project (require_member)
     roles: dict = field(default_factory=dict)  # project_id -> role cache
+    token_scopes: tuple = ()  # PAT only: scope strings (CLI-minted tokens carry 'env:pull')
 
 
 def hash_token(raw: str) -> str:
@@ -238,6 +239,20 @@ def _extract_bearer(request: Request) -> str:
     return parts[1].strip()
 
 
+def _token_scopes(raw) -> tuple:
+    """Tolerant scope parse: {'scopes': [...]} (canonical), a bare list, or a JSON string."""
+    import json as _json
+
+    if isinstance(raw, str):
+        try:
+            raw = _json.loads(raw)
+        except ValueError:
+            return ()
+    if isinstance(raw, dict):
+        raw = raw.get("scopes")
+    return tuple(str(s) for s in raw) if isinstance(raw, (list, tuple)) else ()
+
+
 def resolve_principal(db: Session, request: Request) -> Principal:
     """Verify the Authorization header and resolve the caller's Principal.
 
@@ -258,6 +273,7 @@ def resolve_principal(db: Session, request: Request) -> Principal:
             email=account.email,
             token_id=token.id,
             token_scoped_project_id=token.project_id,
+            token_scopes=_token_scopes(token.scopes),
         )
 
     supabase_user_id, email = _verify_jwt(credential)
@@ -542,6 +558,15 @@ def ensure_roster_user_or_agent(
     """Roster identity for any authenticated caller: humans get/find their own
     users row; PAT callers attach their registered agent's row (if any)."""
     if principal.via == "pat":
+        if "env:pull" in principal.token_scopes:
+            # CLI-minted token (scaffold join): acts as the HUMAN who approved
+            # it, with that human's own grants. Existing roster row only - a
+            # machine token never CREATES a roster identity.
+            human = db.scalar(select(User).where(User.project_id == project_id,
+                User.account_id == principal.account_id, User.kind != "agent",
+                User.membership_status != "removed"))
+            if human:
+                return human
         agent = agent_for_token(db, project_id, principal)
         if agent:
             return agent
