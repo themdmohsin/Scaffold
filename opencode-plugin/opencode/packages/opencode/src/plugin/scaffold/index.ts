@@ -32,6 +32,7 @@
 
 import type { Plugin } from "@opencode-ai/plugin"
 import { resolveScaffold, type ScaffoldRuntime } from "@opencode-ai/core/scaffold/binding"
+import { BLOCK_MESSAGE, shouldBlockToolCall } from "@opencode-ai/core/scaffold/guard"
 import { ScaffoldMcp } from "./mcp"
 import { extractRouteHints, extractRoutePaths, hintsFromPatch, type RouteHint } from "./contracts"
 
@@ -638,6 +639,13 @@ export const ScaffoldPlugin: Plugin = async ({ project, client, directory, workt
       output: { args: any },
     ) => {
       try {
+        // LOCAL secret guard (Prompt 5): runs before - and independent of - any
+        // engine call. Values are compared on this machine only; nothing about
+        // the match (which secret, where) is logged or shown.
+        if (shouldBlockToolCall(root, input?.tool, output?.args)) {
+          await toast("write blocked: it would contain a protected environment secret", "error")
+          throw new Error(BLOCK_MESSAGE)
+        }
         if (!WRITE_TOOLS.has(input?.tool)) return
         const state = sessionState(input.sessionID)
         const hints = hintsFromToolArgs(input.tool, output?.args)

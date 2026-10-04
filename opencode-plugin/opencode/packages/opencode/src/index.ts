@@ -29,9 +29,17 @@ import { DbCommand } from "./cli/cmd/db"
 import { errorMessage } from "./util/error"
 import { PluginCommand } from "./cli/cmd/plug"
 import { InitCommand, LinkCommand } from "./cli/cmd/scaffold"
+import { EnvCommand, HooksCommand, JoinCommand, runWithEnv } from "./cli/cmd/scaffold-env"
 import { Heap } from "./cli/heap"
 
 const args = hideBin(process.argv)
+
+// `scaffold run -- <cmd>` (Prompt 5): inject granted environment variables into one
+// child process. Handled BEFORE yargs/middleware so the child never inherits the
+// fork's AGENT/OPENCODE markers and no instance bootstrap runs.
+if (args[0] === "run" && args[1] === "--") {
+  process.exit(await runWithEnv(args.slice(2)))
+}
 
 function show(out: string) {
   const text = out.trimStart()
@@ -83,6 +91,9 @@ const cli = yargs(args)
   .command(McpCommand)
   .command(InitCommand)
   .command(LinkCommand)
+  .command(JoinCommand)
+  .command(EnvCommand)
+  .command(HooksCommand)
   .command(TuiThreadCommand)
   .command(AttachCommand)
   .command(RunCommand)

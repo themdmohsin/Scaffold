@@ -36,6 +36,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { Flag } from "../flag/flag"
 import { Path } from "../global"
+import { readNativeCached } from "./credstore"
 
 export const SCAFFOLD_DIR = ".scaffold"
 export const BINDING_FILE = "project.json"
@@ -239,7 +240,10 @@ export function tokenFor(engineUrl: string | null | undefined, env: NodeJS.Proce
   if (fromEnv) return fromEnv
   const url = normalizeEngineUrl(engineUrl)
   if (!url) return ""
-  return readCredentials().tokens[url] ?? ""
+  const fromFile = readCredentials().tokens[url]
+  if (fromFile) return fromFile
+  // OS-native store written by `scaffold join` (keychain / libsecret / DPAPI).
+  return readNativeCached(configDir(), url)
 }
 
 /**
