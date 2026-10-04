@@ -156,11 +156,14 @@ export const EnvCommand = cmd<any, any>({
   },
 })
 
+/** Data output goes to stdout (UI.* prints to stderr) so it can be piped. */
+const out = (line: string) => void process.stdout.write(line + "\n")
+
 async function envStatus(ctx: Ctx) {
   const data = await api(ctx, "GET", envRoute(ctx, "/my-access"))
   const rows: any[] = Array.isArray(data?.variables) ? data.variables : []
   if (!rows.length) {
-    UI.println("No environment variables are defined for this project yet.")
+    out("No environment variables are defined for this project yet.")
     return
   }
   const width = Math.max(...rows.map((r) => String(r.key).length)) + 2
@@ -171,12 +174,12 @@ async function envStatus(ctx: Ctx) {
       if (row.expires_at) state += ` (expires ${row.expires_at})`
     } else if (row.request_status === "pending") state = "requested"
     else if (row.configured === false) state = "not granted (no value set yet)"
-    UI.println(`${String(row.key).padEnd(width)}${state}`)
+    out(`${String(row.key).padEnd(width)}${state}`)
   }
-  UI.println("")
-  UI.println(`${data.authorized_count ?? 0}/${rows.length} granted. Metadata only - no values are shown.`)
+  out("")
+  out(`${data.authorized_count ?? 0}/${rows.length} granted. Metadata only - no values are shown.`)
   if (rows.some((r) => !r.authorized && r.request_status !== "pending")) {
-    UI.println("Need one? `scaffold env request <KEY>`")
+    out("Need one? `scaffold env request <KEY>`")
   }
 }
 
@@ -251,12 +254,15 @@ export async function runWithEnv(argv: string[]): Promise<number> {
 
   return new Promise<number>((resolve) => {
     const [command, ...rest] = argv
+    // Windows: real executables are spawned directly (arguments arrive intact);
+    // only .cmd/.bat shims (npm, pnpm, ...) need a shell, with cmd-safe quoting.
     const win = process.platform === "win32"
-    const child = spawn(win ? quoteWin(command) : command, win ? rest.map(quoteWin) : rest, {
+    const resolved = win ? resolveWindowsCommand(command, childEnv) : command
+    const shim = win && /\.(cmd|bat)$/i.test(resolved)
+    const child = spawn(shim ? quoteWin(resolved) : resolved, shim ? rest.map(quoteWin) : rest, {
       env: childEnv,
       stdio: "inherit",
-      shell: win, // npm/pnpm are .cmd shims on Windows
-      windowsHide: false,
+      shell: shim,
     })
     const forward = (signal: NodeJS.Signals) => () => {
       try {
@@ -277,6 +283,20 @@ export async function runWithEnv(argv: string[]): Promise<number> {
       resolve(code ?? 1)
     })
   })
+}
+
+/** PATH x PATHEXT lookup (what cmd.exe would do) so .exe files can be spawned without a shell. */
+function resolveWindowsCommand(command: string, env: NodeJS.ProcessEnv): string {
+  const exts = (env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)
+  const hasExt = path.extname(command) !== ""
+  const dirs = path.isAbsolute(command) || /[\\/]/.test(command) ? [""] : (env.PATH || env.Path || "").split(";").filter(Boolean)
+  for (const dir of dirs) {
+    const base = dir ? path.join(dir, command) : command
+    for (const candidate of hasExt ? [base] : exts.map((e) => base + e)) {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate
+    }
+  }
+  return command
 }
 
 function quoteWin(arg: string): string {
@@ -314,7 +334,7 @@ type JoinArgs = {
   directory?: string
   clone?: boolean
   force?: boolean
-  "no-browser"?: boolean
+  browser?: boolean
 }
 
 export const JoinCommand = cmd<any, any>({
@@ -327,7 +347,7 @@ export const JoinCommand = cmd<any, any>({
       .option("directory", { describe: "repo directory (default: current directory)", type: "string" })
       .option("clone", { describe: "clone the project's GitHub repo first and bind the clone", type: "boolean", default: false })
       .option("force", { describe: "overwrite an existing binding for another project", type: "boolean", default: false })
-      .option("no-browser", { describe: "print the sign-in URL instead of opening a browser", type: "boolean", default: false }),
+      .option("browser", { describe: "open the sign-in page in your browser (use --no-browser to print the URL instead)", type: "boolean", default: true }),
   handler: async (raw) => {
     const args = raw as unknown as JoinArgs
     const invite = parseInvite(args.invite)
@@ -391,7 +411,7 @@ export const JoinCommand = cmd<any, any>({
 
     UI.println(`Joining "${String(preview.project_name ?? projectId).slice(0, 80)}".`)
     UI.println(`Confirmation code: ${started.user_code}  (the browser page shows the same code)`)
-    if (args["no-browser"] || !openBrowser(signInUrl)) {
+    if (args.browser === false || !openBrowser(signInUrl)) {
       UI.println("Open this URL in your browser to sign in and approve:")
       UI.println(`  ${signInUrl}`)
     } else {

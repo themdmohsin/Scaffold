@@ -465,38 +465,90 @@ const tui: TuiPlugin = async (api) => {
     api.ui.toast({ message: `opening ${url}`, variant: "info" })
   }
 
+  // Environment: per-caller access STATUS (never values). Selecting a variable
+  // you cannot access files an access request; owners/admins also see pending
+  // requests and approve/deny by selecting them. Retrieval stays in the CLI
+  // (`scaffold env pull` / `scaffold run --`), never in the TUI.
   const showEnv = async () => {
     const current = runtime()
     if (!current) {
-      api.ui.toast({ message: "Not linked - run `scaffold init`", variant: "warning" })
+      api.ui.toast({ message: "Not linked - run `scaffold init` / `scaffold join`", variant: "warning" })
       return
     }
+    const base = `${current.engineUrl}/projects/${current.projectId}/environment`
     try {
-      const status = await getJson(`${current.engineUrl}/projects/${current.projectId}/environment`, current.token)
-      const variables = Array.isArray(status?.variables) ? status.variables : []
-      api.ui.dialog.replace(() => (
-        <api.ui.DialogSelect
-          title={`Scaffold - environment (${status?.summary?.configured ?? status?.configured ?? 0}/${status?.summary?.total ?? status?.total ?? variables.length} configured)`}
-          placeholder={variables.length ? "Filter keys" : "No environment variables defined"}
-          options={variables.map((variable: any) => ({
+      const mine = await getJson(`${base}/my-access`, current.token)
+      const variables = Array.isArray(mine?.variables) ? mine.variables : []
+      // 403 for plain members: the queue is admin-only, so fail quietly.
+      const queue = await getJson(`${base}/requests?status=pending`, current.token).catch(() => null)
+      const pending = Array.isArray(queue?.requests) ? queue.requests : []
+
+      const decide = async (request: any, decision: "approved" | "denied") => {
+        try {
+          await sendJson(`${base}/requests/${request.id}/decision`, current.token, { decision })
+          api.ui.toast({ message: `${decision}: ${request.key} for ${request.user_name ?? "user"}`, variant: "success" })
+          void showEnv()
+        } catch (error) {
+          api.ui.toast({ message: `decision failed: ${error instanceof Error ? error.message : String(error)}`, variant: "error" })
+        }
+      }
+      const ask = async (key: string) => {
+        try {
+          await sendJson(`${base}/requests`, current.token, { key })
+          api.ui.toast({ message: `access requested for ${key}`, variant: "success" })
+          void showEnv()
+        } catch (error) {
+          api.ui.toast({ message: `request failed: ${error instanceof Error ? error.message : String(error)}`, variant: "error" })
+        }
+      }
+
+      const options = [
+        ...pending.flatMap((request: any) => [
+          {
+            title: `Approve ${request.key} for ${request.user_name ?? "user"}`,
+            value: `approve:${request.id}`,
+            category: "Access requests",
+            description: request.note ?? "pending",
+            onSelect: () => void decide(request, "approved"),
+          },
+          {
+            title: `Deny ${request.key} for ${request.user_name ?? "user"}`,
+            value: `deny:${request.id}`,
+            category: "Access requests",
+            onSelect: () => void decide(request, "denied"),
+          },
+        ]),
+        ...variables.map((variable: any) => {
+          const state = variable?.authorized
+            ? "granted"
+            : variable?.request_status === "pending"
+              ? "requested"
+              : "not granted - select to request access"
+          return {
             title: variable?.key ?? "?",
-            value: variable?.key,
-            description: [
-              variable?.required ? "required" : "optional",
-              variable?.is_secret === false ? "non-secret" : "secret",
-              variable?.configured ? "configured" : "not configured",
-              variable?.description ?? "",
-            ]
+            value: `var:${variable?.key}`,
+            category: "Variables",
+            description: [state, variable?.required ? "required" : "optional", variable?.expires_at ? `expires ${variable.expires_at}` : ""]
               .filter(Boolean)
               .join(" - "),
-          }))}
+            onSelect: () => {
+              if (variable?.authorized || variable?.request_status === "pending") return
+              void ask(variable.key)
+            },
+          }
+        }),
+      ]
+      api.ui.dialog.replace(() => (
+        <api.ui.DialogSelect
+          title={`Scaffold - environment (${mine?.authorized_count ?? 0}/${variables.length} granted to you)`}
+          placeholder={variables.length ? "Filter" : "No environment variables defined"}
+          options={options}
         />
       ))
     } catch (error) {
       api.ui.toast({ message: `environment status failed: ${String(error)}`, variant: "error" })
     }
   }
-
   // --- commands ------------------------------------------------------------
   api.keymap.registerLayer({
     commands: [

@@ -1202,6 +1202,14 @@ def my_access(db: Session, project: Project, user: User, role: str | None) -> li
         .order_by(EnvironmentVariable.key.asc())
     ).all()
     out = []
+    pending_ids = set(
+        db.scalars(
+            select(EnvironmentRequest.environment_variable_id).where(
+                EnvironmentRequest.user_id == user.id,
+                EnvironmentRequest.status == "pending",
+            )
+        ).all()
+    )
     for var in rows:
         grant, denial = resolve_grant(db, var, user.id, role)
         configured = has_value(db, var.id)
@@ -1222,6 +1230,8 @@ def my_access(db: Session, project: Project, user: User, role: str | None) -> li
                 "granted_via": grant.get("subject_type") if grant else None,
                 "grant_id": grant.get("id") if grant else None,
                 "expires_at": grant["expires_at"].isoformat() if grant and grant.get("expires_at") else None,
+                # Prompt 5 additive: a pending access request by THIS caller.
+                "request_status": "pending" if (grant is None and var.id in pending_ids) else None,
             }
         )
     return out
