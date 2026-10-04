@@ -359,6 +359,19 @@ CREATE INDEX idx_users_project_account     ON users(project_id, account_id) WHER
 -- invites added to the supabase_realtime publication (Team panel: who was invited / who joined)
 ```
 
+## Prompt 5 additions (migration 0008 - `migrate_prompt5.sql`, additive)
+
+- `environment_access` gains `subject_type` (`user|role|group|all`, default `user` - every pre-existing grant
+  is a user grant), `subject_id` (role name or group id), `expires_at`, `revoked_at`; `user_id` becomes nullable
+  (required only for `subject_type='user'` via CHECK `env_access_subject_shape`). Revocation of the new kinds is soft
+  (`revoked_at`); the legacy per-user DELETE path is unchanged.
+- `environment_groups(id, project_id, name, description, created_by, created_at)` - UNIQUE(project_id, name).
+- `environment_group_members(group_id, user_id, added_at)` - PK(group_id, user_id).
+- `environment_requests(id, project_id, environment_variable_id, user_id, status pending|approved|denied|revoked, note,
+  requested_at, decided_by, decided_at)` - a request carries a key name and a note, never a value.
+- Member-scoped RLS on the three new tables (same pattern as the Phase 6 tables).
+- `scaffold_secrets.cli_device_codes(device_code_hash, project_id, device_label, created_at, expires_at, consumed_at)` -
+  created on first use by `services/cli_auth.py`; stores only the SHA-256 of one-time device codes.
 ## Engine bookkeeping (Day 9 — NOT a product table)
 
 ### schema_migrations
