@@ -47,10 +47,16 @@ BEGIN
   );
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
--- Idempotency for grants: one row per (variable, subject). Expression index —
--- subject_id is NULL for 'user'/'all', coalesced so NULLs still dedupe.
+-- Idempotency for grants: one row per (variable, subject, subject-instance).
+-- For 'user' rows the instance is user_id itself (legacy rows: many users per
+-- variable); for role/group the instance is subject_id; 'all' is one per var.
 CREATE UNIQUE INDEX IF NOT EXISTS ux_env_access_subject
-  ON environment_access (environment_variable_id, subject_type, COALESCE(subject_id, ''));
+  ON environment_access (
+    environment_variable_id,
+    subject_type,
+    COALESCE(subject_id, ''),
+    COALESCE(user_id::text, '')
+  );
 CREATE INDEX IF NOT EXISTS idx_env_access_subject_type ON environment_access(subject_type);
 CREATE INDEX IF NOT EXISTS idx_env_access_active ON environment_access(environment_variable_id)
   WHERE revoked_at IS NULL;

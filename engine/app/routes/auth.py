@@ -120,6 +120,97 @@ def create_token(
     }
 
 
+class CliAuthExchange(BaseModel):
+    """`scaffold join` device-code flow: the CLI holds a short-lived one-time
+    device code (printed in ITS OWN terminal); the DASHBOARD (already signed in
+    to Supabase) posts it with its JWT to approve. The CLI then exchanges the
+    code for a scoped PAT. The code is single-use and expires in 10 minutes."""
+    code: str = Field(min_length=8, max_length=64)
+
+
+@router.post("/auth/cli/exchange", status_code=201)
+def cli_exchange(
+    body: CliAuthExchange,
+    principal: Principal = Depends(require_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Device-code flow, approval leg: the DASHBOARD (signed in via Supabase)
+    posts the device code shown on the CLI's screen. Single-use code ->
+    verified session -> a scoped PAT minted for that account. The raw PAT is
+    returned ONCE to the approving browser, which relays it to the waiting
+    local CLI over loopback; the CLI never types a password."""
+    from app.services import cli_auth
+
+    code_clean = body.code.strip()
+    row = cli_auth.consume(db, code_clean)
+    if row is None:
+        raise HTTPException(status_code=400, detail="invalid, expired, or already-used device code")
+    if principal.via != "jwt":
+        # Do not burn the code for a non-human caller (put it back).
+        cli_auth.put_back(db, code_clean)
+        raise HTTPException(
+            status_code=403,
+            detail="device-code approval requires a signed-in Supabase session",
+        )
+    raw = auth_service.new_token_raw()
+    token = PersonalAccessToken(
+        account_id=principal.account_id,
+        name=f"cli-auth {(row.get('device_label') or 'device')}"[:80],
+        token_hash=auth_service.hash_token(raw),
+        token_prefix=raw[:15] + "…",
+        project_id=row.get("project_id"),
+        scopes={"scopes": ["env:pull", "mcp"]},
+    )
+    db.add(token)
+    db.commit()
+    db.refresh(token)
+    return {
+        "token": raw,  # shown once, relayed to the waiting CLI over loopback
+        "token_id": str(token.id),
+        "token_prefix": token.token_prefix,
+        "project_id": str(token.project_id) if token.project_id else None,
+        "account_email": principal.email,
+        "warning": "Relay this token to the waiting CLI now; it is never shown again.",
+    }
+
+
+class DeviceStartBody(BaseModel):
+    # Optional project binding: the join flow passes the invite's project so
+    # the minted PAT is pre-scoped. The device itself carries no credential.
+    project_id: uuid.UUID | None = None
+    device_label: str | None = Field(default=None, max_length=80)
+
+
+@router.post("/auth/cli/device-start", status_code=201)
+def cli_device_start(
+    body: DeviceStartBody | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
+    """UNAUTHENTICATED by design: this MINTS a one-time, hashed, 10-minute
+    device code — it authorizes nothing by itself. Abuse is bounded by the
+    auth-scope rate limit; codes are worthless without a signed-in dashboard
+    approval (leg 2). Returns the device code (CLI keeps it) and a short
+    user_code (shown on screen, echoed by the dashboard page)."""
+    from app.services import cli_auth
+
+    payload = body or DeviceStartBody()
+    return cli_auth.start(db, str(payload.project_id) if payload.project_id else None, payload.device_label)
+
+
+@router.get("/auth/cli/device-poll")
+def cli_device_poll(
+    device_code: str,
+    db: Session = Depends(get_db),
+) -> dict:
+    """UNAUTHENTICATED poll: answers only pending/expired — no PAT, no
+    identity, no project data. The PAT itself is delivered by the approving
+    dashboard page to the CLI's LOOPBACK listener, not through this endpoint."""
+    from app.services import cli_auth
+
+    state = cli_auth.status(db, device_code)
+    return {"status": state}
+
+
 @router.get("/auth/tokens")
 def list_tokens(
     principal: Principal = Depends(require_principal), db: Session = Depends(get_db)

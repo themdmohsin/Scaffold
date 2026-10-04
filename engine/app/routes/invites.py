@@ -210,6 +210,49 @@ def create_invite(
     }
 
 
+@router.get("/invites/{code}")
+def invite_preview(
+    code: str,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Prompt 5 §1 (one-step join): UNAUTHENTICATED, value-free metadata about
+    an invite so `scaffold join` can show WHERE you are signing in BEFORE any
+    authentication. Discloses only: project name, GitHub repo (if any), the
+    dashboard sign-in URL, invite validity. No tokens, no members, no secrets.
+    Signature/expiry are checked exactly like join; revoked/used-up invites
+    are reported as invalid without reason detail."""
+    from app.config import settings as _settings
+
+    try:
+        project_id, _expiry = parse_code(code)
+    except HTTPException as exc:
+        return {"valid": False, "reason": "invalid_or_expired", "detail": str(exc.detail)}
+    project = db.get(Project, project_id)
+    if project is None:
+        return {"valid": False, "reason": "invalid_or_expired"}
+    invite = db.scalar(
+        select(Invite).where(Invite.project_id == project_id, Invite.code == code.strip())
+    )
+    valid = True
+    if invite is not None:
+        if invite.revoked_at is not None:
+            valid = False
+        elif invite.expires_at is not None and invite.expires_at < datetime.now(timezone.utc):
+            valid = False
+        elif invite.max_uses is not None and invite.use_count >= invite.max_uses:
+            valid = False
+    dashboard = (_settings.scaffold_dashboard_url or "").strip().rstrip("/")
+    return {
+        "valid": valid,
+        "project_id": str(project_id),
+        "project_name": project.name,
+        "github_repo": project.github_repo,
+        "dashboard_url": dashboard or None,
+        "role": invite.supabase_role if invite else "member",
+        "expires_at": invite.expires_at.isoformat() if invite and invite.expires_at else None,
+    }
+
+
 class InviteOut(BaseModel):
     id: str
     code: str

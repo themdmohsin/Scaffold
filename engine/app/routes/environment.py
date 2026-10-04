@@ -39,7 +39,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import EnvironmentAccess, EnvironmentVariable, User
+from app.db.models import EnvironmentVariable, User
 from app.db.session import get_db
 from app.services import auth as auth_service
 from app.services import environment as env
@@ -268,6 +268,10 @@ def request_secret(
     auth_service.require_member(db, project_id, principal)
     project = _project(db, project_id)
     user = auth_service.ensure_roster_user_or_agent(db, project_id, principal)
+    # Role grants apply to HUMANS (their project_members role); a PAT caller's
+    # agent identity never inherits the owner's role — agents retrieve via
+    # explicit user grants, group membership, or all-member grants.
+    role = auth_service.role_of(db, project_id, principal.account_id) if principal.via == "jwt" else None
     var = db.scalar(
         select(EnvironmentVariable).where(
             EnvironmentVariable.project_id == project_id,
@@ -276,7 +280,7 @@ def request_secret(
     )
     if not var:
         raise HTTPException(status_code=404, detail="environment variable not found")
-    return env.request_secret(db, project, var, user)
+    return env.request_secret(db, project, var, user, role=role)
 
 
 class EnvPullRequest(BaseModel):
@@ -296,7 +300,8 @@ def pull_environment(
     auth_service.require_member(db, project_id, principal)
     project = _project(db, project_id)
     user = auth_service.ensure_roster_user_or_agent(db, project_id, principal)
-    payload = env.pull_environment(db, project, user)
+    role = auth_service.role_of(db, project_id, principal.account_id) if principal.via == "jwt" else None
+    payload = env.pull_environment(db, project, user, role=role)
     payload["file_body"] = env.pull_file_body(project.name, payload["values"])
     payload["filename"] = ".env.scaffold"
     payload["warnings"] = [
@@ -343,3 +348,259 @@ def environment_audit(
     auth_service.require_member(db, project_id, principal)
     _project(db, project_id)
     return {"project_id": str(project_id), "events": env.audit_log(db, project_id, limit)}
+
+
+# ---------------------------------------------------------------------------
+# Prompt 5 — my-access, subject grants, groups, access requests, key rotation
+# (all additive; every route above keeps its frozen shape)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/my-access")
+def my_access(
+    project_id: uuid.UUID,
+    principal: Principal = Depends(require_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    """`scaffold env status` transport: which variables exist and, for EACH,
+    whether the CALLER holds an active grant — metadata only, never a value.
+    Rows the caller cannot access still appear (a member may see names), with
+    authorized:false and a safe reason; configured state is project metadata
+    the dashboard already shows to members."""
+    auth_service.require_member(db, project_id, principal)
+    project = _project(db, project_id)
+    user = auth_service.ensure_roster_user_or_agent(db, project_id, principal)
+    role = auth_service.role_of(db, project_id, principal.account_id) if principal.via == "jwt" else None
+    rows = env.my_access(db, project, user, role)
+    return {
+        "project_id": str(project_id),
+        "project_name": project.name,
+        "variables": rows,
+        "authorized_count": sum(1 for r in rows if r["authorized"]),
+    }
+
+
+class SubjectGrantForVariable(BaseModel):
+    subject_type: str = Field(pattern="^(role|group|all)$")
+    subject_id: str | None = Field(default=None, max_length=80)
+    expires_at: str | None = None  # ISO-8601; None = never expires
+
+
+@router.post("/access/subject/{variable_id}", status_code=201)
+def grant_subject_for_variable(
+    project_id: uuid.UUID,
+    variable_id: uuid.UUID,
+    body: SubjectGrantForVariable,
+    principal: Principal = Depends(require_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Owner grants a variable to a role, a group, or ALL active members
+    (Prompt 5 §5). Expiry optional (ISO-8601); the subject resolves at
+    retrieval time — new members/agents under an 'all'/'role'/'group' grant
+    are covered without a new grant row."""
+    auth_service.require_role(db, project_id, principal, auth_service.ROLE_OWNER)
+    project = _project(db, project_id)
+    var = env.get_variable(db, project_id, variable_id)
+    granter = auth_service.ensure_roster_user(db, project_id, principal)
+    expires = _parse_expires_at(body.expires_at)
+    return env.grant_subject_access(
+        db, project, var, body.subject_type, body.subject_id, granter.id, expires_at=expires
+    )
+
+
+def _parse_expires_at(raw: str | None):
+    if not raw:
+        return None
+    from datetime import datetime as _dt
+
+    try:
+        parsed = _dt.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="expires_at must be ISO-8601") from exc
+    return parsed
+
+
+# --- groups -----------------------------------------------------------------
+
+
+class GroupCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=500)
+
+
+@router.get("/groups")
+def list_groups(
+    project_id: uuid.UUID,
+    principal: Principal = Depends(require_principal),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    auth_service.require_member(db, project_id, principal)
+    from app.db.models import EnvironmentGroup
+
+    rows = db.scalars(
+        select(EnvironmentGroup)
+        .where(EnvironmentGroup.project_id == project_id)
+        .order_by(EnvironmentGroup.name.asc())
+    ).all()
+    return [env.group_out(g, db) for g in rows]
+
+
+@router.post("/groups", status_code=201)
+def create_group(
+    project_id: uuid.UUID,
+    body: GroupCreate,
+    principal: Principal = Depends(require_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    auth_service.require_role(db, project_id, principal, auth_service.ROLE_ADMIN)
+    project = _project(db, project_id)
+    creator = auth_service.ensure_roster_user(db, project_id, principal)
+    return env.create_group(db, project, body.name, body.description, creator.id)
+
+
+@router.delete("/groups/{group_id}")
+def delete_group(
+    project_id: uuid.UUID,
+    group_id: uuid.UUID,
+    principal: Principal = Depends(require_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    auth_service.require_role(db, project_id, principal, auth_service.ROLE_ADMIN)
+    project = _project(db, project_id)
+    group = env.get_group(db, project_id, group_id)
+    return env.delete_group(db, project, group)
+
+
+class GroupMemberBody(BaseModel):
+    user_id: uuid.UUID
+
+
+@router.post("/groups/{group_id}/members", status_code=201)
+def add_group_member(
+    project_id: uuid.UUID,
+    group_id: uuid.UUID,
+    body: GroupMemberBody,
+    principal: Principal = Depends(require_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    auth_service.require_role(db, project_id, principal, auth_service.ROLE_ADMIN)
+    project = _project(db, project_id)
+    group = env.get_group(db, project_id, group_id)
+    adder = auth_service.ensure_roster_user(db, project_id, principal)
+    return env.add_group_member(db, project, group, body.user_id, adder.id)
+
+
+@router.delete("/groups/{group_id}/members/{user_id}")
+def remove_group_member(
+    project_id: uuid.UUID,
+    group_id: uuid.UUID,
+    user_id: uuid.UUID,
+    principal: Principal = Depends(require_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    auth_service.require_role(db, project_id, principal, auth_service.ROLE_ADMIN)
+    project = _project(db, project_id)
+    group = env.get_group(db, project_id, group_id)
+    return env.remove_group_member(db, project, group, user_id)
+
+
+# --- access requests ----------------------------------------------------------
+
+
+class AccessRequestBody(BaseModel):
+    """`scaffold env request KEY` transport. A request carries the KEY NAME and
+    a safe note — never a value (there is no field that could)."""
+    key: str = Field(min_length=1, max_length=120)
+    note: str | None = Field(default=None, max_length=500)
+    user_id: uuid.UUID | None = None  # legacy, ignored
+
+
+@router.post("/requests", status_code=201)
+def create_access_request(
+    project_id: uuid.UUID,
+    body: AccessRequestBody,
+    principal: Principal = Depends(require_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    auth_service.require_member(db, project_id, principal)
+    project = _project(db, project_id)
+    user = auth_service.ensure_roster_user_or_agent(db, project_id, principal)
+    var = db.scalar(
+        select(EnvironmentVariable).where(
+            EnvironmentVariable.project_id == project_id,
+            EnvironmentVariable.key == body.key.strip(),
+        )
+    )
+    if not var:
+        raise HTTPException(status_code=404, detail="environment variable not found")
+    return env.create_request(db, project, var, user, note=body.note)
+
+
+@router.get("/requests")
+def list_access_requests(
+    project_id: uuid.UUID,
+    status: str | None = None,
+    principal: Principal = Depends(require_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    """The owner/admin queue (status=pending filters). Metadata only."""
+    auth_service.require_role(db, project_id, principal, auth_service.ROLE_ADMIN)
+    _project(db, project_id)
+    return {"requests": env.list_requests(db, project_id, status)}
+
+
+class RequestDecisionBody(BaseModel):
+    decision: str = Field(pattern="^(approved|denied)$")
+    expires_at: str | None = None  # optional grant expiry on approval
+
+
+@router.post("/requests/{request_id}/decision")
+def decide_access_request(
+    project_id: uuid.UUID,
+    request_id: uuid.UUID,
+    body: RequestDecisionBody,
+    principal: Principal = Depends(require_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Owner/admin approves (creates the real user grant, optionally with
+    expiry) or denies. Only 'pending' rows flip — idempotent under retries."""
+    auth_service.require_role(db, project_id, principal, auth_service.ROLE_ADMIN)
+    project = _project(db, project_id)
+    from app.db.models import EnvironmentRequest
+
+    row = db.scalar(
+        select(EnvironmentRequest).where(
+            EnvironmentRequest.id == request_id,
+            EnvironmentRequest.project_id == project_id,
+        )
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="access request not found")
+    decider = auth_service.ensure_roster_user(db, project_id, principal)
+    return env.decide_request(
+        db, project, row, body.decision, decider.id,
+        grant_expires_at=_parse_expires_at(body.expires_at),
+    )
+
+
+# --- project key rotation ------------------------------------------------------
+
+
+class KeyRotationBody(BaseModel):
+    name: str | None = Field(default=None, max_length=80)  # new keyring row name
+
+
+@router.post("/rotate-key")
+def rotate_key(
+    project_id: uuid.UUID,
+    body: KeyRotationBody | None = None,
+    principal: Principal = Depends(require_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    """OWNER: replace the project's wrapping key. Key material is generated
+    server-side, ciphertext is re-encrypted server-side; the response carries
+    the new key NAME and row count — never key material, never a value."""
+    auth_service.require_role(db, project_id, principal, auth_service.ROLE_OWNER)
+    project = _project(db, project_id)
+    actor = auth_service.ensure_roster_user(db, project_id, principal)
+    return env.rotate_project_key(db, project, (body.name if body else None), actor.id)

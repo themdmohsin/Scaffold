@@ -95,8 +95,10 @@ def classify(method: str, path: str) -> str | None:
         return AUTH_SCOPE
     if method == "POST" and p.endswith("/reason"):
         return REASON_SCOPE
+    # Prompt 5: value-bearing surfaces. /requests (metadata) is NOT limited;
+    # anything that can return or store a VALUE is.
     if "/environment" in p:
-        if p.endswith("/request") or p.endswith("/pull"):
+        if p.endswith("/request") or p.endswith("/pull") or p.endswith("/rotate-key"):
             return SECRET_SCOPE
         if method in ("POST", "PATCH") and "/variables" in p:
             return SECRET_SCOPE
