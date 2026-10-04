@@ -33,6 +33,15 @@ class Settings(BaseSettings):
     # bootstraps one named 'default' with a server-generated random key).
     # Set it ONLY to pin a specific key across redeploys (see docs/SCHEMA.md).
     scaffold_secret_keyring: str = ""
+    # Prompt 5 — which secret backend wraps values. 'pgcrypto' (default) needs
+    # no external product. 'supabase-vault' and 'external-kms' are REGISTERED
+    # drop-in points that fail closed until implemented/configured (see
+    # docs/ONBOARDING.md 'Secret backends'). Unknown names fail closed.
+    scaffold_secret_backend: str = "pgcrypto"
+    # Prompt 5 — the dashboard's browser origin, served to CLI clients by
+    # GET /invites/:code so `scaffold join` can open the browser sign-in page.
+    # Example: https://scaffold.example.com (or http://localhost:5173 in dev).
+    scaffold_dashboard_url: str = ""
     # Phase 6 (real authentication). The engine derives the caller's identity from a verified
     # token - never from a body/query field. Supabase Auth JWTs (ES256/RS256, the default for
     # current projects) are verified against the project's JWKS, derived from SUPABASE_URL
@@ -172,5 +181,15 @@ def validate_settings(s: Settings | None = None) -> ValidationReport:
     fmt = s.scaffold_log_format.strip().lower()
     if fmt not in ("json", "text"):
         report.errors.append(f"SCAFFOLD_LOG_FORMAT must be 'json' or 'text' (got {s.scaffold_log_format!r}).")
+
+    # Secret backend selection fails closed: an unknown name must never fall
+    # back to another backend (Prompt 5 §8).
+    backend = s.scaffold_secret_backend.strip().lower()
+    if backend not in ("pgcrypto", "supabase-vault", "external-kms"):
+        report.errors.append(
+            f"SCAFFOLD_SECRET_BACKEND {s.scaffold_secret_backend!r} is unknown — known "
+            "backends: pgcrypto (default), supabase-vault, external-kms (both registered "
+            "drop-in points; see docs/ONBOARDING.md)."
+        )
 
     return report

@@ -113,6 +113,15 @@ MIGRATIONS: tuple[Migration, ...] = (
         "migrate_dashboard_team.sql",
         description="projects.github_repo (optional GitHub repo link for the dashboard create wizard)",
     ),
+    Migration(
+        "0008",
+        "prompt5_onboarding",
+        "migrate_prompt5.sql",
+        description=(
+            "grant subjects/expiry/revocation, environment groups, access requests, "
+            "RLS for the new metadata tables"
+        ),
+    ),
 )
 
 _MANIFEST_BY_FILENAME = {m.filename: m for m in MIGRATIONS}

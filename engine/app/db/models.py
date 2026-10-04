@@ -241,11 +241,81 @@ class EnvironmentAccess(Base):
     environment_variable_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("environment_variables.id"), nullable=False
     )
-    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    # Legacy + 'user'-subject grants: the roster user/agent this grant is for.
+    # Subject grants (role/group/all) carry user_id NULL and subject_id set
+    # (Prompt 5, migrate_prompt5.sql — additive, backward compatible).
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
     granted_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # Prompt 5 additive grant-model columns.
+    subject_type: Mapped[str] = mapped_column(String, default="user")  # 'user'|'role'|'group'|'all'
+    subject_id: Mapped[str | None] = mapped_column(Text)  # role name or group id (TEXT uuid)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# ---------------------------------------------------------------------------
+# Prompt 5 (one-step onboarding & secure environment transfer) — additive
+# tables per docs/SCHEMA.md. Groups scope grants; environment_requests is the
+# approve/deny queue. Neither table ever stores a secret VALUE.
+# ---------------------------------------------------------------------------
+
+
+class EnvironmentGroup(Base):
+    __tablename__ = "environment_groups"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class EnvironmentGroupMember(Base):
+    __tablename__ = "environment_group_members"
+
+    group_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("environment_groups.id"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), primary_key=True
+    )
+    added_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
+    added_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class EnvironmentRequest(Base):
+    """An access REQUEST for one variable — 'please grant me DATABASE_URL'.
+    Status flow: pending -> approved | denied. Never carries a value."""
+
+    __tablename__ = "environment_requests"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id"), nullable=False
+    )
+    environment_variable_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("environment_variables.id"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(String, default="pending")  # pending|approved|denied|revoked
+    note: Mapped[str | None] = mapped_column(Text)
+    requested_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 # ---------------------------------------------------------------------------
